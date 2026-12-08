@@ -33,6 +33,8 @@ async def test_setup_entry(
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert mock_config_entry.runtime_data is not None
+    # Setup should fetch data only once (first refresh), not re-fetch per platform
+    assert mock_api.async_get_accounts.call_count == 1
 
 
 async def test_unload_entry(

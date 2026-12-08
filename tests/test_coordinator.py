@@ -107,6 +107,7 @@ async def test_coordinator_api_error_retries(
     mock_config_entry: MockConfigEntry,
     mock_auth: AsyncMock,
     mock_api: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test that transient API errors are retried before failing."""
     mock_config_entry.add_to_hass(hass)
@@ -131,6 +132,7 @@ async def test_coordinator_api_error_retries(
 
     assert coordinator.last_update_success is True
     assert call_count == 2
+    assert "_async_get_accounts failed (Transient error)" in caplog.text
 
 
 async def test_coordinator_api_error_update_failed(
@@ -139,7 +141,7 @@ async def test_coordinator_api_error_update_failed(
     mock_auth: AsyncMock,
     mock_api: AsyncMock,
 ) -> None:
-    """Test that API errors result in UpdateFailed."""
+    """Test that API errors result in UpdateFailed with underlying error."""
     mock_config_entry.add_to_hass(hass)
 
     await hass.config_entries.async_setup(mock_config_entry.entry_id)
@@ -151,6 +153,7 @@ async def test_coordinator_api_error_update_failed(
     await coordinator.async_refresh()
 
     assert coordinator.last_update_success is False
+    assert "API error" in str(coordinator.last_exception)
 
 
 async def test_coordinator_region(

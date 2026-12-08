@@ -11,7 +11,7 @@ ATTRIBUTION: Final = "Данные получены от ТНС Энерго"
 MANUFACTURER: Final = "ТНС Энерго"
 
 API_TIMEOUT: Final = 30
-API_MAX_TRIES: Final = 3
+API_MAX_TRIES: Final = 5
 API_RETRY_DELAY: Final = 10  # seconds
 DEFAULT_SCAN_INTERVAL: Final = 24  # hours
 

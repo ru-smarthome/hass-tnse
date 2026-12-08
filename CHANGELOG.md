@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-08
+
+### Fixed
+
+ - Ускорен запуск и перезагрузка интеграции: убраны лишние повторные запросы данных при старте, из-за которых настройка с несколькими лицевыми счетами могла завершаться по таймауту ([#18](https://github.com/ru-smarthome/hass-tnse/issues/18)).
+
+### Changed
+
+ - Увеличено количество повторных попыток при временных сбоях сервиса с 3 до 5 с нарастающей паузой между попытками.
+ - Сообщения в журнале при повторных попытках и сбоях стали информативнее: теперь указывается причина ошибки.
+
 ## [2.1.2] - 2026-11-27
 
 ### Fixed

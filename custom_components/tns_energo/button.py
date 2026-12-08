@@ -85,4 +85,4 @@ async def async_setup_entry(
                 TNSEButtonEntity(coordinator, description, account.number)
             )
 
-    async_add_entities(entities, True)
+    async_add_entities(entities)
