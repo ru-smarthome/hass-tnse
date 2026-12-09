@@ -1,6 +1,7 @@
 """TNS-Energo Account Coordinator."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -18,6 +19,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    API_NON_CRITICAL_MAX_TRIES,
+    API_TIMEOUT,
     CONF_ACCESS_TOKEN,
     CONF_ACCESS_TOKEN_EXPIRES,
     CONF_REFRESH_TOKEN,
@@ -203,11 +206,12 @@ class TNSECoordinator(DataUpdateCoordinator[list[TNSEAccountData]]):
             return
         _LOGGER.debug("No saved token, logging in")
         try:
-            await self._auth.async_login()
+            async with asyncio.timeout(API_TIMEOUT):
+                await self._auth.async_login()
         except TNSEAuthError as exc:
             _LOGGER.warning("Authentication failed: %s", exc, exc_info=True)
             raise ConfigEntryAuthFailed(str(exc)) from exc
-        except (TNSEApiError, aiohttp.ClientError) as exc:
+        except (TNSEApiError, aiohttp.ClientError, TimeoutError) as exc:
             _LOGGER.warning("Setup failed: %s", exc, exc_info=True)
             raise UpdateFailed(str(exc)) from exc
 
@@ -228,12 +232,12 @@ class TNSECoordinator(DataUpdateCoordinator[list[TNSEAccountData]]):
         """Fetch accounts list."""
         return await self.api.async_get_accounts()
 
-    @async_api_request_handler
+    @async_api_request_handler(max_tries=API_NON_CRITICAL_MAX_TRIES)
     async def _async_get_account_info(self, account_id: int) -> Any:
         """Fetch account info."""
         return await self.api.async_get_account_info(account_id)
 
-    @async_api_request_handler
+    @async_api_request_handler(max_tries=API_NON_CRITICAL_MAX_TRIES)
     async def _async_get_balance(self, account_number: str) -> Any:
         """Fetch account balance."""
         return await self.api.async_get_balance(account_number)
@@ -243,14 +247,14 @@ class TNSECoordinator(DataUpdateCoordinator[list[TNSEAccountData]]):
         """Fetch counters for account."""
         return await self.api.async_get_counters(account_number)
 
-    @async_api_request_handler
+    @async_api_request_handler(max_tries=API_NON_CRITICAL_MAX_TRIES)
     async def _async_get_counter_readings(
         self, counter_id: str, account_number: str
     ) -> Any:
         """Fetch counter readings."""
         return await self.api.async_get_counter_readings(counter_id, account_number)
 
-    @async_api_request_handler
+    @async_api_request_handler(max_tries=API_NON_CRITICAL_MAX_TRIES)
     async def _async_get_history(
         self, account_number: str, year: int, month: int
     ) -> Any:
@@ -277,6 +281,9 @@ class TNSECoordinator(DataUpdateCoordinator[list[TNSEAccountData]]):
 
         raw_accounts: list[dict[str, Any]] = accounts_resp
         _LOGGER.debug("Fetched %d account(s)", len(raw_accounts))
+        previous_by_number: dict[str, TNSEAccountData] = {
+            acc.number: acc for acc in (self.data or [])
+        }
         result: list[TNSEAccountData] = []
 
         for raw in raw_accounts:
@@ -288,13 +295,30 @@ class TNSECoordinator(DataUpdateCoordinator[list[TNSEAccountData]]):
                 isue_available=raw.get("isueAvaliable", False),
                 initial_year=raw.get("initial_year"),
             )
+            prev = previous_by_number.get(account.number)
             _LOGGER.debug("Fetching data for account %s", account.number)
 
-            info_resp = await self._async_get_account_info(account.id)
-            account.info = info_resp
+            try:
+                account.info = await self._async_get_account_info(account.id)
+            except UpdateFailed as exc:
+                _LOGGER.warning(
+                    "Account %s: failed to fetch account info: %s",
+                    account.number,
+                    exc,
+                )
+                if prev and prev.info:
+                    account.info = prev.info
 
-            balance_resp = await self._async_get_balance(account.number)
-            account.balance = balance_resp
+            try:
+                account.balance = await self._async_get_balance(account.number)
+            except UpdateFailed as exc:
+                _LOGGER.warning(
+                    "Account %s: failed to fetch balance: %s",
+                    account.number,
+                    exc,
+                )
+                if prev and prev.balance:
+                    account.balance = prev.balance
 
             counters_resp = await self._async_get_counters(account.number)
             account.counters = counters_resp

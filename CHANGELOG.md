@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.4] - 2026-12-09
+
+### Fixed
+
+ - Исправлена отмена запуска интеграции (`CancelledError`) при сильных задержках или `504 Gateway Timeout` со стороны регионального сервера ТНС-Энерго ([#18](https://github.com/ru-smarthome/hass-tnse/issues/18)).
+ - Сбои при получении баланса (`/payments/new-balance`) и информации по ЛС (`/accounts/{id}`) больше не блокируют запуск интеграции: датчики ЛС и счётчиков загружаются штатно, а при плановых обновлениях сохраняются предыдущие значения.
+ - Добавлен таймаут на первичный вход в `_async_setup`, чтобы зависание авторизации корректно переводило интеграцию в повторный запуск (`SETUP_RETRY`).
+
+### Changed
+
+ - Ограничен потолок таймаута повторных попыток (`60` сек), сокращено число повторов (`3` для критичных запросов, `2` для некритичных) и базовая пауза (`5` сек), чтобы обновление укладывалось в лимит запуска Home Assistant.
+
 ## [2.1.3] - 2026-12-08
 
 ### Fixed

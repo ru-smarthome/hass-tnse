@@ -1,8 +1,9 @@
 """Tests for the TNS-Energo coordinator."""
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+import pytest
 from aiotnse.exceptions import TNSEApiError, TNSEAuthError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
@@ -10,6 +11,10 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tns_energo.const import (
+    API_MAX_TIMEOUT,
+    API_MAX_TRIES,
+    API_NON_CRITICAL_MAX_TRIES,
+    API_TIMEOUT,
     CONF_ACCESS_TOKEN,
     CONF_ACCESS_TOKEN_EXPIRES,
     CONF_REFRESH_TOKEN,
@@ -581,6 +586,145 @@ async def test_coordinator_fetches_last_payment(
     account = coordinator.data[0]
     assert account.has_last_payment is True
     assert account.last_payment_amount == 1200.0
+
+
+async def test_coordinator_balance_failure_non_critical(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that balance API failure doesn't break setup or update."""
+    mock_api.async_get_balance.side_effect = TNSEApiError("Gateway Timeout")
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.last_update_success is True
+    account = coordinator.data[0]
+    assert account.has_balance is False
+    assert mock_api.async_get_balance.await_count == API_NON_CRITICAL_MAX_TRIES
+
+
+async def test_coordinator_balance_failure_preserves_previous(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that balance API failure on refresh preserves previous balance."""
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.data[0].sum_to_pay == 1500.5
+
+    mock_api.async_get_balance.side_effect = TNSEApiError("Gateway Timeout")
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data[0].sum_to_pay == 1500.5
+
+
+async def test_coordinator_account_info_failure_non_critical(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that account info API failure doesn't break setup or update."""
+    mock_api.async_get_account_info.side_effect = TNSEApiError("Bad Request")
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.last_update_success is True
+    account = coordinator.data[0]
+    assert account.info == {}
+    assert (
+        mock_api.async_get_account_info.await_count
+        == API_NON_CRITICAL_MAX_TRIES
+    )
+
+
+async def test_coordinator_account_info_failure_preserves_previous(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that account info API failure on refresh preserves previous info."""
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.data[0].info.get("totalArea") == 65
+
+    mock_api.async_get_account_info.side_effect = TNSEApiError("Bad Request")
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data[0].info.get("totalArea") == 65
+
+
+async def test_coordinator_retry_timeout_capped() -> None:
+    """Test that escalating retry timeout is capped at API_MAX_TIMEOUT."""
+    import asyncio
+
+    from custom_components.tns_energo.decorators import async_retry
+
+    recorded_timeouts: list[float | None] = []
+    real_timeout = asyncio.timeout
+
+    def spy_timeout(delay: float | None):
+        recorded_timeouts.append(delay)
+        return real_timeout(delay)
+
+    @async_retry
+    async def always_times_out() -> None:
+        raise TimeoutError()
+
+    with patch(
+        "custom_components.tns_energo.decorators.asyncio.timeout",
+        side_effect=spy_timeout,
+    ):
+        with pytest.raises(TNSEApiError):
+            await always_times_out()
+
+    assert len(recorded_timeouts) == API_MAX_TRIES
+    assert recorded_timeouts == [
+        API_TIMEOUT,
+        min(2 * API_TIMEOUT, API_MAX_TIMEOUT),
+        min(3 * API_TIMEOUT, API_MAX_TIMEOUT),
+    ]
+    assert recorded_timeouts == [30, 60, 60]
+
+
+async def test_coordinator_setup_login_timeout(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that TimeoutError during _async_setup login triggers SETUP_RETRY."""
+    mock_auth.access_token = None
+    mock_auth.async_login.side_effect = TimeoutError()
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
     assert account.last_payment_date == "15.01.26"
 
 
@@ -642,3 +786,142 @@ async def test_coordinator_history_fallback_previous_month(
     account = coordinator.data[0]
     assert account.has_last_payment is True
     assert account.last_payment_amount == 1200.0
+
+
+async def test_coordinator_balance_failure_non_critical(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that balance API failure doesn't break setup or update."""
+    mock_api.async_get_balance.side_effect = TNSEApiError("Gateway Timeout")
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.last_update_success is True
+    account = coordinator.data[0]
+    assert account.has_balance is False
+    assert mock_api.async_get_balance.await_count == API_NON_CRITICAL_MAX_TRIES
+
+
+async def test_coordinator_balance_failure_preserves_previous(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that balance API failure on refresh preserves previous balance."""
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.data[0].sum_to_pay == 1500.5
+
+    mock_api.async_get_balance.side_effect = TNSEApiError("Gateway Timeout")
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data[0].sum_to_pay == 1500.5
+
+
+async def test_coordinator_account_info_failure_non_critical(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that account info API failure doesn't break setup or update."""
+    mock_api.async_get_account_info.side_effect = TNSEApiError("Bad Request")
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.last_update_success is True
+    account = coordinator.data[0]
+    assert account.info == {}
+    assert (
+        mock_api.async_get_account_info.await_count
+        == API_NON_CRITICAL_MAX_TRIES
+    )
+
+
+async def test_coordinator_account_info_failure_preserves_previous(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that account info API failure on refresh preserves previous info."""
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data
+    assert coordinator.data[0].info.get("totalArea") == 65
+
+    mock_api.async_get_account_info.side_effect = TNSEApiError("Bad Request")
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success is True
+    assert coordinator.data[0].info.get("totalArea") == 65
+
+
+async def test_coordinator_retry_timeout_capped() -> None:
+    """Test that escalating retry timeout is capped at API_MAX_TIMEOUT."""
+    import asyncio
+
+    from custom_components.tns_energo.decorators import async_retry
+
+    recorded_timeouts: list[float | None] = []
+    real_timeout = asyncio.timeout
+
+    def spy_timeout(delay: float | None):
+        recorded_timeouts.append(delay)
+        return real_timeout(delay)
+
+    @async_retry
+    async def always_times_out() -> None:
+        raise TimeoutError()
+
+    with patch(
+        "custom_components.tns_energo.decorators.asyncio.timeout",
+        side_effect=spy_timeout,
+    ):
+        with pytest.raises(TNSEApiError):
+            await always_times_out()
+
+    assert len(recorded_timeouts) == API_MAX_TRIES
+    assert recorded_timeouts == [
+        API_TIMEOUT,
+        min(2 * API_TIMEOUT, API_MAX_TIMEOUT),
+        min(3 * API_TIMEOUT, API_MAX_TIMEOUT),
+    ]
+    assert recorded_timeouts == [30, 60, 60]
+
+
+async def test_coordinator_setup_login_timeout(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_auth: AsyncMock,
+    mock_api: AsyncMock,
+) -> None:
+    """Test that TimeoutError during _async_setup login triggers SETUP_RETRY."""
+    mock_auth.access_token = None
+    mock_auth.async_login.side_effect = TimeoutError()
+    mock_config_entry.add_to_hass(hass)
+
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY

@@ -11,8 +11,10 @@ ATTRIBUTION: Final = "Данные получены от ТНС Энерго"
 MANUFACTURER: Final = "ТНС Энерго"
 
 API_TIMEOUT: Final = 30
-API_MAX_TRIES: Final = 5
-API_RETRY_DELAY: Final = 10  # seconds
+API_MAX_TIMEOUT: Final = 60
+API_MAX_TRIES: Final = 3
+API_NON_CRITICAL_MAX_TRIES: Final = 2
+API_RETRY_DELAY: Final = 5  # seconds
 DEFAULT_SCAN_INTERVAL: Final = 24  # hours
 
 PLATFORMS: Final[list[Platform]] = [Platform.SENSOR, Platform.BUTTON]
